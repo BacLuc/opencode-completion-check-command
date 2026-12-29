@@ -23,6 +23,7 @@ type RunOptions = {
   labels?: string[]
   comments?: Array<{ id: number; user?: { login: string }; body?: string }>
   tags?: string[]
+  workflows?: Array<{ id: number; name: string }>
 }
 
 async function runAutoRelease(options: RunOptions = {}) {
@@ -73,6 +74,7 @@ async function runAutoRelease(options: RunOptions = {}) {
             },
     },
   }
+  rest.actions.listRepoWorkflows.mockResolvedValue({ data: { workflows: options.workflows ?? [] } })
   const core = { setFailed: vi.fn(), warning: vi.fn() }
 
   await (
@@ -169,16 +171,23 @@ describe('auto-release inline script', () => {
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('editing oldest'))
   })
 
-  it('tags a merged closed pull request and comments', async () => {
+  it('tags a merged closed pull request, dispatches Release once, and comments', async () => {
     const { rest } = await runAutoRelease({
       action: 'closed',
       merged: true,
       labels: ['bump:patch'],
       tags: ['v2.0.0'],
+      workflows: [
+        { id: 9, name: 'Release' },
+        { id: 10, name: 'CI' },
+      ],
     })
 
     expect(rest.git.createRef).toHaveBeenCalledWith(expect.objectContaining({ ref: 'refs/tags/v2.0.1', sha: 'abc123' }))
-    expect(rest.actions.createWorkflowDispatch).not.toHaveBeenCalled()
+    expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledTimes(1)
+    expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ workflow_id: 9, ref: 'refs/tags/v2.0.1' }),
+    )
     expect(rest.issues.createComment).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining('has been released as') }),
     )

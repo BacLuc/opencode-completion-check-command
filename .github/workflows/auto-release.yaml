@@ -11,11 +11,13 @@ permissions:
   contents: write
   issues: write
   pull-requests: write
+  actions: write
 
 jobs:
   create-release-tag:
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       issues: write
       pull-requests: write
@@ -98,6 +100,7 @@ jobs:
             for (let index = bump + 1; index < 3; index++) versionParts[index] = 0n
             const nextVersion = `v${versionParts.join('.')}`
             const releaseUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/releases/tag/${nextVersion}`
+            const triggers = ['Release'].map(formatCode).join(', ')
             const formatComment = text => text
               .replaceAll('<next-version>', nextVersion)
               .replaceAll('<release-url>', releaseUrl)
@@ -109,9 +112,21 @@ jobs:
                 ref: `refs/tags/${nextVersion}`,
                 sha: pullRequest.merge_commit_sha,
               })
+              const workflows = (await github.rest.actions.listRepoWorkflows({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+              })).data.workflows
+              for (const workflow of workflows.filter(workflow => workflow.name === 'Release')) {
+                await github.rest.actions.createWorkflowDispatch({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: workflow.id,
+                  ref: `refs/tags/${nextVersion}`,
+                })
+              }
               await comment(
                 `${formatComment('🚀 This PR has been released as [`<next-version>`](<release-url>)')}\n\n` +
-                'The new tag will trigger the Release workflow\n\n' +
+                `Triggering workflows ${triggers}\n\n` +
                 `🛠️ _Auto tagging enabled_ with label ${formatCode(labels[0])}`
               )
             } else if (context.payload.action === 'closed') {
@@ -122,7 +137,7 @@ jobs:
             } else {
               await comment(
                 `${formatComment('🚀 Merging this PR will release `<next-version>`')}\n\n` +
-                'Merging will trigger the Release workflow\n\n' +
+                `Merging will trigger workflows ${triggers}\n\n` +
                 `🛠️ _Auto tagging enabled_ with label ${formatCode(labels[0])}`
               )
             }
