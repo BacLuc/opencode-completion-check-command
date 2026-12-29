@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
 const workflowPath = new URL('../.github/workflows/auto-release.yaml', import.meta.url)
+const releaseWorkflowPath = new URL('../.github/workflows/release.yaml', import.meta.url)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
 ) => (context: unknown, github: unknown, core: unknown) => Promise<void>
@@ -23,7 +24,6 @@ type RunOptions = {
   labels?: string[]
   comments?: Array<{ id: number; user?: { login: string }; body?: string }>
   tags?: string[]
-  workflows?: Array<{ id: number; name: string }>
 }
 
 async function runAutoRelease(options: RunOptions = {}) {
@@ -40,7 +40,6 @@ async function runAutoRelease(options: RunOptions = {}) {
       createRef: vi.fn(),
     },
     actions: {
-      listRepoWorkflows: vi.fn(),
       createWorkflowDispatch: vi.fn(),
     },
   }
@@ -74,7 +73,6 @@ async function runAutoRelease(options: RunOptions = {}) {
             },
     },
   }
-  rest.actions.listRepoWorkflows.mockResolvedValue({ data: { workflows: options.workflows ?? [] } })
   const core = { setFailed: vi.fn(), warning: vi.fn() }
 
   await (
@@ -84,6 +82,17 @@ async function runAutoRelease(options: RunOptions = {}) {
 }
 
 describe('auto-release inline script', () => {
+  it('has one explicit Release trigger without a tag push trigger', async () => {
+    const workflow = await fs.readFile(releaseWorkflowPath, 'utf8')
+    const triggers = workflow
+      .split('\njobs:', 1)[0]
+      .split('\n')
+      .map((line) => line.match(/^  ([a-z_]+):$/)?.[1])
+      .filter((trigger): trigger is string => trigger !== undefined)
+
+    expect(triggers).toEqual(['workflow_dispatch'])
+  })
+
   it('fails when the pull request payload is missing', async () => {
     const workflow = await fs.readFile(workflowPath, 'utf8')
     const script = workflow.match(/\n {10}script: \|\n([\s\S]*)$/)?.[1]
@@ -171,23 +180,22 @@ describe('auto-release inline script', () => {
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('editing oldest'))
   })
 
-  it('tags a merged closed pull request, dispatches Release once, and comments', async () => {
+  it('tags a merged closed pull request and comments', async () => {
     const { rest } = await runAutoRelease({
       action: 'closed',
       merged: true,
       labels: ['bump:patch'],
       tags: ['v2.0.0'],
-      workflows: [
-        { id: 9, name: 'Release' },
-        { id: 10, name: 'CI' },
-      ],
     })
 
     expect(rest.git.createRef).toHaveBeenCalledWith(expect.objectContaining({ ref: 'refs/tags/v2.0.1', sha: 'abc123' }))
+    expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledWith({
+      owner: 'BacLuc',
+      repo: 'opencode-completion-check-command',
+      workflow_id: 'release.yaml',
+      ref: 'refs/tags/v2.0.1',
+    })
     expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledTimes(1)
-    expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ workflow_id: 9, ref: 'refs/tags/v2.0.1' }),
-    )
     expect(rest.issues.createComment).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining('has been released as') }),
     )
