@@ -84,20 +84,20 @@ jobs:
 
             const tags = (await github.paginate(github.rest.repos.listTags, context.repo))
               .map(({ name }) => name)
-              .filter(tag => /^v\d+\.\d+\.\d+$/.test(tag))
+              .filter(tag => /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(tag))
               .sort((a, b) => {
-                const aParts = a.slice(1).split('.').map(Number)
-                const bParts = b.slice(1).split('.').map(Number)
+                const aParts = a.slice(1).split('.').map(BigInt)
+                const bParts = b.slice(1).split('.').map(BigInt)
                 for (let index = 0; index < 3; index++) {
-                  if (aParts[index] !== bParts[index]) return bParts[index] - aParts[index]
+                  if (aParts[index] !== bParts[index]) return aParts[index] > bParts[index] ? -1 : 1
                 }
                 return 0
               })
             const currentVersion = tags[0] || 'v0.0.0'
-            const versionParts = currentVersion.slice(1).split('.').map(Number)
+            const versionParts = currentVersion.slice(1).split('.').map(BigInt)
             const bump = labels[0] === 'bump:major' ? 0 : labels[0] === 'bump:minor' ? 1 : 2
-            versionParts[bump] += 1
-            for (let index = bump + 1; index < 3; index++) versionParts[index] = 0
+            versionParts[bump] += 1n
+            for (let index = bump + 1; index < 3; index++) versionParts[index] = 0n
             const nextVersion = `v${versionParts.join('.')}`
             const releaseUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/releases/tag/${nextVersion}`
             const triggers = ['Release'].map(formatCode).join(', ')

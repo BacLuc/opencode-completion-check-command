@@ -143,6 +143,34 @@ describe('auto-release inline script', () => {
     expect(rest.issues.createComment).not.toHaveBeenCalled()
   })
 
+  it('ignores non-semver tags and handles versions beyond safe integers', async () => {
+    const { rest } = await runAutoRelease({
+      labels: ['bump:patch'],
+      tags: ['v999999999999999999999999.0.9', 'v01.2.3', 'not-a-version'],
+    })
+
+    expect(rest.issues.createComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('v999999999999999999999999.0.10'),
+      }),
+    )
+  })
+
+  it('keeps the oldest canonical comment when duplicates already exist', async () => {
+    const { rest, core } = await runAutoRelease({
+      labels: ['bump:patch'],
+      comments: [
+        { id: 42, user: { login: 'github-actions[bot]' }, body: '🛠️ _Auto tagging disabled_' },
+        { id: 43, user: { login: 'github-actions[bot]' }, body: '🛠️ _Auto tagging enabled_' },
+      ],
+    })
+
+    expect(rest.issues.updateComment).toHaveBeenCalledWith(expect.objectContaining({ comment_id: 42 }))
+    expect(rest.issues.updateComment).toHaveBeenCalledTimes(1)
+    expect(rest.issues.createComment).not.toHaveBeenCalled()
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('editing oldest'))
+  })
+
   it('tags a merged closed pull request, dispatches Release, and comments', async () => {
     const { rest } = await runAutoRelease({
       action: 'closed',
