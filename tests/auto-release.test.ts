@@ -24,10 +24,10 @@ type RunOptions = {
   labels?: string[]
   comments?: Array<{ id: number; user?: { login: string }; body?: string }>
   tags?: string[]
-  createRefError?: { status: number }
+  createRefError?: { status: number; response?: { data?: { errors?: unknown[] } } }
 }
 
-async function runAutoRelease(options: RunOptions = {}) {
+async function runAutoRelease(options: RunOptions = {}, observeRest?: (rest: any) => void) {
   const rest = {
     issues: {
       listComments: vi.fn(),
@@ -77,6 +77,7 @@ async function runAutoRelease(options: RunOptions = {}) {
     },
   }
   const core = { setFailed: vi.fn(), warning: vi.fn() }
+  observeRest?.(rest)
 
   await (
     await loadAutoReleaseScript()
@@ -210,13 +211,42 @@ describe('auto-release inline script', () => {
       merged: true,
       labels: ['bump:patch'],
       tags: ['v2.0.0'],
-      createRefError: { status: 422 },
+      createRefError: {
+        status: 422,
+        response: { data: { errors: [{ resource: 'Reference', code: 'already_exists', field: 'ref' }] } },
+      },
     })
 
     expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledWith(
       expect.objectContaining({ ref: 'refs/tags/v2.0.1' }),
     )
     expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rethrows an unexpected tag creation error before dispatching or commenting', async () => {
+    const error = {
+      status: 422,
+      response: { data: { errors: [{ resource: 'Tag', code: 'already_exists', field: 'name' }] } },
+    }
+    let rest: any
+    await expect(
+      runAutoRelease(
+        {
+          action: 'closed',
+          merged: true,
+          labels: ['bump:patch'],
+          tags: ['v2.0.0'],
+          createRefError: error,
+        },
+        (observedRest) => {
+          rest = observedRest
+        },
+      ),
+    ).rejects.toEqual(error)
+    expect(rest.actions.createWorkflowDispatch).not.toHaveBeenCalled()
+    expect(rest.issues.createComment).not.toHaveBeenCalledWith(
+      expect.objectContaining({ body: expect.stringContaining('has been released as') }),
+    )
   })
 
   it('comments without tagging an unmerged closed pull request', async () => {

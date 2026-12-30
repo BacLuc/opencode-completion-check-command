@@ -113,7 +113,13 @@ jobs:
                   sha: pullRequest.merge_commit_sha,
                 })
               } catch (error) {
-                if (error.status !== 422) throw error
+                const alreadyExists = error.status === 422 &&
+                  error.response?.data?.errors?.some(entry =>
+                    entry.resource === 'Reference' &&
+                    entry.code === 'already_exists' &&
+                    entry.field === 'ref'
+                  )
+                if (!alreadyExists) throw error
               }
               await github.rest.actions.createWorkflowDispatch({
                 owner: context.repo.owner,
