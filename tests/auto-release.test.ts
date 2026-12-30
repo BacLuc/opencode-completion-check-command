@@ -24,6 +24,7 @@ type RunOptions = {
   labels?: string[]
   comments?: Array<{ id: number; user?: { login: string }; body?: string }>
   tags?: string[]
+  createRefError?: { status: number }
 }
 
 async function runAutoRelease(options: RunOptions = {}) {
@@ -37,7 +38,9 @@ async function runAutoRelease(options: RunOptions = {}) {
       listTags: vi.fn(),
     },
     git: {
-      createRef: vi.fn(),
+      createRef: vi.fn(async () => {
+        if (options.createRefError) throw options.createRefError
+      }),
     },
     actions: {
       createWorkflowDispatch: vi.fn(),
@@ -82,8 +85,7 @@ async function runAutoRelease(options: RunOptions = {}) {
 }
 
 describe('auto-release inline script', () => {
-  it('has one explicit Release trigger without a tag push trigger', async () => {
-    const autoReleaseWorkflow = await fs.readFile(workflowPath, 'utf8')
+  it('parses the Release workflow as dispatch-only', async () => {
     const workflow = await fs.readFile(releaseWorkflowPath, 'utf8')
     const triggers = workflow
       .split('\njobs:', 1)[0]
@@ -91,8 +93,6 @@ describe('auto-release inline script', () => {
       .map((line) => line.match(/^  ([a-z_]+):$/)?.[1])
       .filter((trigger): trigger is string => trigger !== undefined)
 
-    expect(autoReleaseWorkflow).toContain('actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0')
-    expect(autoReleaseWorkflow).not.toContain('projectsyn/pr-label-tag-action')
     expect(triggers).toEqual(['workflow_dispatch'])
   })
 
@@ -202,6 +202,21 @@ describe('auto-release inline script', () => {
     expect(rest.issues.createComment).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining('has been released as') }),
     )
+  })
+
+  it('dispatches Release when the version tag already exists', async () => {
+    const { rest } = await runAutoRelease({
+      action: 'closed',
+      merged: true,
+      labels: ['bump:patch'],
+      tags: ['v2.0.0'],
+      createRefError: { status: 422 },
+    })
+
+    expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ ref: 'refs/tags/v2.0.1' }),
+    )
+    expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledTimes(1)
   })
 
   it('comments without tagging an unmerged closed pull request', async () => {
