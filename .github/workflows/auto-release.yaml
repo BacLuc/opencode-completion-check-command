@@ -82,7 +82,8 @@ jobs:
               return
             }
 
-            const tags = (await github.paginate(github.rest.repos.listTags, context.repo))
+            const tagEntries = await github.paginate(github.rest.repos.listTags, context.repo)
+            const tags = tagEntries
               .map(({ name }) => name)
               .filter(tag => /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(tag))
               .sort((a, b) => {
@@ -105,13 +106,22 @@ jobs:
               .replaceAll('<release-url>', releaseUrl)
 
             if (context.payload.action === 'closed' && pullRequest.merged === true) {
+              const existingTag = tagEntries.find(tag => tag.name === nextVersion)
+              if (existingTag) {
+                if (existingTag.commit?.sha !== pullRequest.merge_commit_sha) {
+                  core.warning(`Tag ${nextVersion} already points to ${existingTag.commit?.sha}; expected ${pullRequest.merge_commit_sha}`)
+                  return
+                }
+              }
               try {
-                await github.rest.git.createRef({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  ref: `refs/tags/${nextVersion}`,
-                  sha: pullRequest.merge_commit_sha,
-                })
+                if (!existingTag) {
+                  await github.rest.git.createRef({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    ref: `refs/tags/${nextVersion}`,
+                    sha: pullRequest.merge_commit_sha,
+                  })
+                }
               } catch (error) {
                 const alreadyExists = error.status === 422 &&
                   error.response?.data?.errors?.some(entry =>
@@ -120,6 +130,15 @@ jobs:
                     entry.field === 'ref'
                   )
                 if (!alreadyExists) throw error
+                const ref = await github.rest.git.getRef({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  ref: `tags/${nextVersion}`,
+                })
+                if (ref.data.object.sha !== pullRequest.merge_commit_sha) {
+                  core.warning(`Tag ${nextVersion} already points to ${ref.data.object.sha}; expected ${pullRequest.merge_commit_sha}`)
+                  return
+                }
               }
               await github.rest.actions.createWorkflowDispatch({
                 owner: context.repo.owner,

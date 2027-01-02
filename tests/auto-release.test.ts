@@ -25,6 +25,8 @@ type RunOptions = {
   comments?: Array<{ id: number; user?: { login: string }; body?: string }>
   tags?: string[]
   createRefError?: { status: number; response?: { data?: { errors?: unknown[] } } }
+  tagShas?: Record<string, string>
+  existingTagSha?: string
 }
 
 async function runAutoRelease(options: RunOptions = {}, observeRest?: (rest: any) => void) {
@@ -41,6 +43,7 @@ async function runAutoRelease(options: RunOptions = {}, observeRest?: (rest: any
       createRef: vi.fn(async () => {
         if (options.createRefError) throw options.createRefError
       }),
+      getRef: vi.fn(async () => ({ data: { object: { sha: options.existingTagSha ?? 'abc123' } } })),
     },
     actions: {
       createWorkflowDispatch: vi.fn(),
@@ -50,7 +53,9 @@ async function runAutoRelease(options: RunOptions = {}, observeRest?: (rest: any
     rest,
     paginate: vi.fn(async (endpoint: unknown) => {
       if (endpoint === rest.issues.listComments) return options.comments ?? []
-      if (endpoint === rest.repos.listTags) return (options.tags ?? []).map((name) => ({ name }))
+      if (endpoint === rest.repos.listTags) {
+        return (options.tags ?? []).map((name) => ({ name, commit: { sha: options.tagShas?.[name] } }))
+      }
       throw new Error('Unexpected pagination endpoint')
     }),
   }
@@ -144,6 +149,14 @@ describe('auto-release inline script', () => {
     expect(rest.repos.listTags).not.toHaveBeenCalled()
   })
 
+  it('disables tagging when no bump label is present', async () => {
+    const { rest } = await runAutoRelease({ labels: [] })
+
+    expect(rest.repos.listTags).not.toHaveBeenCalled()
+    expect(rest.git.createRef).not.toHaveBeenCalled()
+    expect(rest.issues.createComment).not.toHaveBeenCalled()
+  })
+
   it('updates an existing bot comment instead of creating another', async () => {
     const { rest } = await runAutoRelease({
       labels: ['bump:patch'],
@@ -221,6 +234,24 @@ describe('auto-release inline script', () => {
       expect.objectContaining({ ref: 'refs/tags/v2.0.1' }),
     )
     expect(rest.actions.createWorkflowDispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed when an existing version tag points to another commit', async () => {
+    const { rest, core } = await runAutoRelease({
+      action: 'closed',
+      merged: true,
+      labels: ['bump:patch'],
+      tags: ['v2.0.0'],
+      createRefError: {
+        status: 422,
+        response: { data: { errors: [{ resource: 'Reference', code: 'already_exists', field: 'ref' }] } },
+      },
+      existingTagSha: 'different-sha',
+    })
+
+    expect(rest.git.createRef).toHaveBeenCalledTimes(1)
+    expect(rest.actions.createWorkflowDispatch).not.toHaveBeenCalled()
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('already points to different-sha'))
   })
 
   it('rethrows an unexpected tag creation error before dispatching or commenting', async () => {
